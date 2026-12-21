@@ -1,0 +1,14 @@
+{
+  "name": "mano-ai-browser-agent",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node --check server.mjs && node --check security.mjs",
+    "test": "node --test",
+    "start": "node server.mjs"
+  },
+  "dependencies": {
+    "playwright": "1.66.1"
+  }
+}
