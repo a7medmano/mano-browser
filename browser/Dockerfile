@@ -11,7 +11,7 @@ COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund
 RUN npx playwright install --with-deps chromium
 
-COPY server.mjs ./
+COPY server.mjs security.mjs ./
 RUN chown -R node:node /app
 USER node
 
