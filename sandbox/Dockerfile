@@ -16,7 +16,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 
 # .NET SDK 11 in a shared location the unprivileged runtime user can execute.
 RUN curl -sSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh \
-    && bash /tmp/dotnet-install.sh --channel 11.0 --install-dir /usr/share/dotnet --no-path \
+    && bash /tmp/dotnet-install.sh --channel 10.0 --install-dir /usr/share/dotnet --no-path \
     && ln -s /usr/share/dotnet/dotnet /usr/bin/dotnet \
     && rm -f /tmp/dotnet-install.sh \
     && dotnet --version
