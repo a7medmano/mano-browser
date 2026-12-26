@@ -13,7 +13,7 @@ FROM node:22-bookworm-slim
 
 ARG DOTNET_CHANNEL=11.0
 ARG DOTNET_INSTALL_DIR=/usr/share/dotnet
-ARG PYTHON_VERSION=3.12
+ARG PYTHON_VERSION=3.11
 ARG JDK_VERSION=21
 ARG MAVEN_VERSION=3.9.9
 
@@ -40,6 +40,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       python3 python3-pip python3-venv \
       bubblewrap \
     && rm -rf /var/lib/apt/lists/*
+RUN python3 -c "import sys; assert f'{sys.version_info.major}.{sys.version_info.minor}' == '${PYTHON_VERSION}', sys.version"
 
 # --- .NET SDK 11 (default channel), pinned to the same install layout as the .NET image ---
 RUN curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh \
@@ -61,7 +62,7 @@ RUN curl -fsSL -o /tmp/jdk.tar.gz \
     && rm -f /tmp/maven.tar.gz \
     && java -version && javac -version && mvn -v
 
-# --- Python 3.12 wheels frozen into the image (pytest is the test runner) ---
+# --- Python 3.11 wheels frozen into the image (pytest is the test runner) ---
 RUN mkdir -p /opt/py-wheels \
     && pip3 install --break-system-packages --no-cache-dir --upgrade pip \
     && pip3 download --dest /opt/py-wheels \
