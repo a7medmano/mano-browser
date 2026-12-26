@@ -99,6 +99,7 @@ RUN mkdir -p /opt/npm-cache \
 RUN mkdir -p /opt/m2 /tmp/warm-mvn && cd /tmp/warm-mvn \
     && printf '%s\n' '<project xmlns="http://maven.apache.org/POM/4.0.0">' '<modelVersion>4.0.0</modelVersion>' '<groupId>warm</groupId><artifactId>warm</artifactId><version>1.0.0</version>' '<properties><maven.compiler.release>21</maven.compiler.release></properties>' '<dependencies>' '<dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.3</version><scope>test</scope></dependency>' '</dependencies>' '<build><plugins>' '<plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-compiler-plugin</artifactId><version>3.13.0</version></plugin>' '<plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-surefire-plugin</artifactId><version>3.5.2</version></plugin>' '<plugin><groupId>org.apache.maven.plugins</groupId><artifactId>maven-resources-plugin</artifactId><version>3.3.1</version></plugin>' '</plugins></build>' '</project>' > pom.xml \
     && mvn -B -q -Dmaven.repo.local=/opt/m2 dependency:go-offline > /dev/null \
+    && mvn -B -q -Dmaven.repo.local=/opt/m2 dependency:get -Dartifact=org.apache.maven.surefire:surefire-junit-platform:3.5.2 > /dev/null \
     && rm -rf /tmp/warm-mvn \
     && du -sh /opt/m2
 
