@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 
-const base = (process.env.SANDBOX_BASE_URL || "http://127.0.0.1:8081").replace(/\\/$/, "");
+const base = process.env.SANDBOX_BASE_URL || "http://127.0.0.1:8081";
 const token = process.env.SANDBOX_API_TOKEN;
 assert.ok(token && token.length >= 32, "SANDBOX_API_TOKEN must be configured for the smoke test");
 
@@ -78,7 +78,7 @@ const nodeFiles = [
       scripts: { build: "node --check src/index.js", test: "node --test" }
     })
   },
-  { path: "src/index.js", content: "export const add = (a, b) => a + b;\\n" },
+  { path: "src/index.js", content: "export const add = (a, b) => a + b;" },
   {
     path: "test/index.test.js",
     content: [
@@ -86,18 +86,18 @@ const nodeFiles = [
       'import assert from "node:assert/strict";',
       'import { add } from "../src/index.js";',
       'test("adds integers", () => assert.equal(add(20, 22), 42));'
-    ].join("\\n")
+    ].join(String.fromCharCode(10))
   }
 ];
 await run("Node build", { operation: "node-build", projectFile: "package.json", files: nodeFiles });
 await run("Node test", { operation: "node-test", projectFile: "package.json", files: nodeFiles });
 
 const pythonFiles = [
-  { path: "requirements.txt", content: "pytest==8.3.4\\n" },
-  { path: "app.py", content: "def add(a, b):\\n    return a + b\\n" },
+  { path: "requirements.txt", content: "pytest==8.3.4" },
+  { path: "app.py", content: ["def add(a, b):", "    return a + b"].join(String.fromCharCode(10)) },
   {
     path: "test_app.py",
-    content: "from app import add\\n\\ndef test_add():\\n    assert add(20, 22) == 42\\n"
+    content: ["from app import add", "", "def test_add():", "    assert add(20, 22) == 42"].join(String.fromCharCode(10))
   }
 ];
 await run("Python build", { operation: "python-build", projectFile: "requirements.txt", files: pythonFiles });
