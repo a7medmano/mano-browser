@@ -23,6 +23,7 @@ ENV NODE_ENV=production \
     SANDBOX_RUNNER_MODE=direct \
     SANDBOX_OFFLINE_PACKAGES=/opt/nuget-offline \
     SANDBOX_PYTHON_WHEELS=/opt/py-wheels \
+    SANDBOX_PYTHON_PATH=/opt/python-packages \
     SANDBOX_NPM_CACHE=/opt/npm-cache \
     SANDBOX_MAVEN_REPO=/opt/m2 \
     DOTNET_ROOT=/usr/share/dotnet \
@@ -62,7 +63,7 @@ RUN curl -fsSL -o /tmp/jdk.tar.gz \
     && java -version && javac -version && mvn -v
 
 # --- Python 3.12 wheels frozen into the image (pytest is the test runner) ---
-RUN mkdir -p /opt/py-wheels \
+RUN mkdir -p /opt/py-wheels /opt/python-packages \
     && pip3 install --break-system-packages --no-cache-dir --upgrade pip \
     && pip3 download --dest /opt/py-wheels \
          pytest==8.3.4 pytest-cov==6.0.0 \
@@ -102,7 +103,11 @@ RUN mkdir -p /opt/m2 /tmp/warm-mvn && cd /tmp/warm-mvn \
     && du -sh /opt/m2
 
 RUN mkdir -p /opt/mano-ai-sandbox \
-    && chown -R node:node /app /opt/mano-ai-sandbox /opt/nuget-offline /opt/nuget-frozen /opt/py-wheels /opt/npm-cache /opt/m2 /opt/java /opt/maven
+    && chown -R node:node /app /opt/mano-ai-sandbox /opt/nuget-offline /opt/nuget-frozen /opt/py-wheels /opt/python-packages /opt/npm-cache /opt/m2 /opt/java /opt/maven
+WORKDIR /app
+COPY package.json ./
+COPY server.mjs security.mjs ./
+
 USER node
 
 EXPOSE 8081
