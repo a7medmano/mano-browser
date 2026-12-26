@@ -102,7 +102,7 @@ RUN mkdir -p /opt/m2 /tmp/warm-mvn && cd /tmp/warm-mvn \
     && rm -rf /tmp/warm-mvn \
     && du -sh /opt/m2
 
-RUN mkdir -p /opt/mano-ai-sandbox \
+RUN mkdir -p /app /opt/mano-ai-sandbox \
     && chown -R node:node /app /opt/mano-ai-sandbox /opt/nuget-offline /opt/nuget-frozen /opt/py-wheels /opt/npm-cache /opt/m2 /opt/java /opt/maven
 WORKDIR /app
 COPY package.json ./
