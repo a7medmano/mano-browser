@@ -79,7 +79,7 @@ test("duplicate, traversal, binary and oversized files are rejected", () => {
     { path: "../outside.js", content: "x" }
   ], "node"), /Unsafe/);
   assert.throws(() => normalizeFiles([
-    { path: "src/index.js", content: "x\\0y" }
+    { path: "src/index.js", content: "x" + String.fromCharCode(0) + "y" }
   ], "node"), /text/);
   assert.throws(() => normalizeFiles([
     { path: "src/index.js", content: "x".repeat(300_001) }
