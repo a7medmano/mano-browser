@@ -69,6 +69,10 @@ async function writeProject(workDir, files, projectFile) {
     await fs.mkdir(path.dirname(destination), { recursive:true, mode:0o700 });
     await fs.writeFile(destination, file.content, { encoding:"utf8", mode:0o600, flag:"wx" });
   }
+  const nugetConfig = '<?xml version="1.0" encoding="utf-8"?>\n' +
+    '<configuration><packageSources><clear />' +
+    '<add key="offline" value="' + OFFLINE_PACKAGES + '" /></packageSources></configuration>\n';
+  await fs.writeFile(path.join(safeDir, "NuGet.config"), nugetConfig, { encoding:"utf8", mode:0o600 });
   const projectPath = path.resolve(safeDir, projectFile);
   if (!projectPath.startsWith(safeDir + path.sep)) throw new Error("Project file escaped the workspace.");
   await fs.access(projectPath);
@@ -238,7 +242,7 @@ async function runDirectJob({ id: requestedId, operation, projectFile, files }) 
 
     const script = operation === "dotnet-build"
       ? 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false'
-      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false; set +e; dotnet test "$1" --no-build --no-restore --configuration Release --nologo --diag:"$TMPDIR/vstest-diag.txt"; rc=$?; if [ $rc -ne 0 ]; then echo "--- diag: testhost lines ---"; grep -iE "testhost|error|exception|exited|stderr|aborted" "$TMPDIR/vstest-diag.txt" 2>/dev/null | tail -25; dll=$(find . -type f -name "$(basename "${1%.csproj}").dll" -path "*/bin/Release/*" | head -1); echo "--- dotnet vstest $dll ---"; if [ -n "$dll" ]; then timeout 90 dotnet vstest "$dll" 2>&1 | tail -12; fi; fi; exit $rc';
+      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false; set +e; unset DOTNET_GCHeapHardLimit; dotnet test "$1" --no-build --no-restore --configuration Release --nologo --diag:"$TMPDIR/vstest-diag.txt"; rc=$?; if [ $rc -ne 0 ]; then echo "--- sdks ---"; dotnet --list-sdks; echo "--- runtimes ---"; dotnet --list-runtimes | head -8; dll=$(find . -type f -name "$(basename "${1%.csproj}").dll" -path "*/bin/Release/*" | head -1); th=$(find . -name testhost.dll -path "*/bin/Release/*" | head -1); echo "--- testhost direct: $th ---"; if [ -n "$th" ]; then timeout 60 dotnet exec "$th" 2>&1 | head -30; fi; echo "--- diag errors ---"; grep -iE "error|exception|exited|not found|install" "$TMPDIR/vstest-diag.txt" 2>/dev/null | tail -15; fi; exit $rc';
 
     const childEnv = {
       PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",

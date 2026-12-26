@@ -31,16 +31,22 @@ COPY package.json ./
 RUN npm install --omit=dev --no-audit --no-fund
 COPY server.mjs security.mjs ./
 
-# Warm a flat offline NuGet feed with the packages a small build/test project
-# needs, so `dotnet restore --source /opt/nuget-offline` works with no internet.
+# Warm a flat offline NuGet feed. Two sets on purpose: the versions a project
+# usually pins (17.11.1 / xunit 2.9.2 / runner 2.8.2) and the current template
+# versions, so a pinned project restores the exact adapter it asked for instead
+# of silently getting a newer major version.
 RUN mkdir -p /opt/nuget-offline /tmp/warm \
     && cd /tmp/warm \
     && dotnet new classlib -o lib --no-restore > /dev/null \
     && dotnet new xunit -o tests --no-restore > /dev/null \
     && cd tests \
     && dotnet add reference ../lib/lib.csproj > /dev/null \
-    && dotnet restore tests.csproj --packages /opt/nuget-cache > /dev/null \
+    && cd .. \
+    && printf '%s\n' '<Project Sdk="Microsoft.NET.Sdk">' '<PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>' '<ItemGroup>' '<PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />' '<PackageReference Include="xunit" Version="2.9.2" />' '<PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />' '</ItemGroup></Project>' > pinned.csproj \
+    && dotnet restore pinned.csproj --packages /opt/nuget-cache > /dev/null \
+    && dotnet restore tests/tests.csproj --packages /opt/nuget-cache > /dev/null \
     && find /opt/nuget-cache -name '*.nupkg' -exec cp -n {} /opt/nuget-offline/ \; \
+    && rm -f /opt/nuget-offline/xunit.runner.visualstudio.3.* /opt/nuget-offline/xunit.v3.* /opt/nuget-offline/xunit.runner.visualstudio.4.* \
     && rm -rf /tmp/warm /opt/nuget-cache \
     && ls /opt/nuget-offline | wc -l
 
