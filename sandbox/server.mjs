@@ -12,6 +12,7 @@ const API_TOKEN = process.env.SANDBOX_API_TOKEN || "";
 const DOTNET_IMAGE = process.env.DOTNET_SANDBOX_IMAGE || "mcr.microsoft.com/dotnet/sdk:11.0";
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
 const JOB_TIMEOUT_MS = Number(process.env.SANDBOX_JOB_TIMEOUT_MS || 90_000);
+const TEST_TIMEOUT_MS = Number(process.env.SANDBOX_TEST_TIMEOUT_MS || 175_000);
 const MAX_CONCURRENT_JOBS = Math.max(1, Math.min(2, Number(process.env.MAX_CONCURRENT_JOBS || 1)));
 const MAX_QUEUE = Math.max(0, Math.min(8, Number(process.env.MAX_QUEUED_JOBS || 4)));
 const MODE = String(process.env.SANDBOX_RUNNER_MODE || "docker").toLowerCase() === "direct" ? "direct" : "docker";
@@ -199,7 +200,7 @@ async function runDirectJob({ operation, projectFile, files }) {
 
     const script = operation === "dotnet-build"
       ? 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false'
-      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet test "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false';
+      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false; dotnet test "$1" --no-build --no-restore --configuration Release --nologo';
 
     const childEnv = {
       PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
@@ -255,7 +256,7 @@ async function runDirectJob({ operation, projectFile, files }) {
       const timer = setTimeout(() => {
         timedOut = true;
         killTree(processRef);
-      }, JOB_TIMEOUT_MS);
+      }, operation === "dotnet-test" ? TEST_TIMEOUT_MS : JOB_TIMEOUT_MS);
       processRef.on("close", () => clearTimeout(timer));
     });
 
