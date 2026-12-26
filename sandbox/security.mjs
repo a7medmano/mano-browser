@@ -7,7 +7,7 @@ const EXTENSIONS_BY_LANGUAGE = {
     ".cs", ".csproj", ".sln", ".slnx", ".props", ".targets", ".json",
     ".xml", ".config", ".resx", ".editorconfig", ".txt", ".md"
   ]),
-  node: new Set([".js", ".mjs", ".cjs", ".ts", ".json", ".txt", ".md", ".npmrc"]),
+  node: new Set([".js", ".mjs", ".cjs", ".ts", ".json", ".txt", ".md"]),
   python: new Set([".py", ".txt", ".md", ".cfg", ".toml", ".ini", ".json"]),
   java: new Set([".java", ".xml", ".json", ".txt", ".md", ".properties", ".gradle", ".kts"])
 };
@@ -53,7 +53,18 @@ export function normalizeFiles(files, language = "dotnet") {
       throw new Error("Unsafe project file path.");
     }
     const lower = filePath.toLowerCase();
-    if (lower.split("/").some(part => part.startsWith(".git") || part === ".nuget" || part === "node_modules")) {
+    const parts = lower.split("/");
+    const protectedPath = parts.some(part =>
+      part === ".env" || part.startsWith(".env.") ||
+      part === ".npmrc" || part === ".pypirc" || part === "nuget.config" ||
+      part === "credentials" || part.startsWith("credentials.") ||
+      part === "secret" || part === "secrets" || part.startsWith("secret.") || part.startsWith("secrets.") ||
+      part === "id_rsa" || part === "id_ed25519" ||
+      (part.startsWith("appsettings.") && part.endsWith(".json")) ||
+      [".pem", ".key", ".pfx", ".p12", ".tfstate"].some(ext => part.endsWith(ext))
+    );
+    if (protectedPath) throw new Error("Sensitive configuration and credential files are not accepted.");
+    if (parts.some(part => part.startsWith(".git") || part === ".nuget" || part === "node_modules")) {
       throw new Error("Repository internals, package caches and node_modules are not accepted.");
     }
     const extension = filePath.slice(filePath.lastIndexOf(".")).toLowerCase();
