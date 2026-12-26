@@ -402,7 +402,7 @@ const server=http.createServer(async(req,res)=>{
     return send(res,200,{
       ready:true,
       operations:[...Object.keys(SCRIPTS)],
-      runtime:".NET SDK 11, Node, Python 3, Java (Maven)",
+      runtime:".NET SDK 11, Node.js 22, Python 3.11, OpenJDK 21 / Maven 3.9.9",
       mode:MODE,
       networkIsolation:networkIsolated,
       isolation:networkIsolated ? (MODE==="direct" ? "bubblewrap" : "docker") : "process-only",
