@@ -251,7 +251,7 @@ async function runDirectJob({ id: requestedId, operation, projectFile, files }) 
       DOTNET_CLI_USE_MSBUILD_SERVER: "0",
       MSBUILDDISABLENODEREUSE: "1",
       DOTNET_CLI_UI_LANGUAGE: "en",
-      VSTEST_CONNECTION_TIMEOUT: "300",
+      VSTEST_CONNECTION_TIMEOUT: "150",
       VSTEST_HOST_DEBUG: "0",
       LANG: "C.UTF-8",
       http_proxy: "http://127.0.0.1:9",
