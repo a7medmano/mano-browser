@@ -233,10 +233,12 @@ async function runDirectJob({ id: requestedId, operation, projectFile, files }) 
     const nuget = path.join(safeDir, ".nuget");
     await fs.mkdir(home, { recursive:true, mode:0o700 });
     await fs.mkdir(nuget, { recursive:true, mode:0o700 });
+    const tmpDir = path.join(safeDir, ".tmp");
+    await fs.mkdir(tmpDir, { recursive:true, mode:0o700 });
 
     const script = operation === "dotnet-build"
       ? 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false'
-      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false; dotnet test "$1" --no-build --no-restore --configuration Release --nologo';
+      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false; set +e; dotnet test "$1" --no-build --no-restore --configuration Release --nologo --diag:"$TMPDIR/vstest-diag.txt"; rc=$?; if [ $rc -ne 0 ]; then echo "--- vstest diag tail ---"; tail -40 "$TMPDIR/vstest-diag.txt" 2>/dev/null; fi; exit $rc';
 
     const childEnv = {
       PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
@@ -252,7 +254,10 @@ async function runDirectJob({ id: requestedId, operation, projectFile, files }) 
       MSBUILDDISABLENODEREUSE: "1",
       DOTNET_CLI_UI_LANGUAGE: "en",
       VSTEST_CONNECTION_TIMEOUT: "150",
-      VSTEST_HOST_DEBUG: "0",
+      TMPDIR: tmpDir,
+      TMP: tmpDir,
+      TEMP: tmpDir,
+      DOTNET_ROOT: "/usr/share/dotnet",
       LANG: "C.UTF-8",
       http_proxy: "http://127.0.0.1:9",
       https_proxy: "http://127.0.0.1:9",
