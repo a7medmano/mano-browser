@@ -1,0 +1,307 @@
+import http from "node:http";
+import crypto from "node:crypto";
+import path from "node:path";
+import fs from "node:fs/promises";
+import { spawn } from "node:child_process";
+import { normalizeFiles, jobOperation, safeProjectPath } from "./security.mjs";
+
+const PORT = Number(process.env.PORT || 8081);
+const WORK_ROOT = path.resolve(process.env.SANDBOX_WORK_ROOT || "/opt/mano-ai-sandbox");
+const API_TOKEN = process.env.SANDBOX_API_TOKEN || "";
+const DOTNET_IMAGE = process.env.DOTNET_SANDBOX_IMAGE || "mcr.microsoft.com/dotnet/sdk:11.0";
+const MAX_BODY_BYTES = 5 * 1024 * 1024;
+const JOB_TIMEOUT_MS = Number(process.env.SANDBOX_JOB_TIMEOUT_MS || 180_000);
+const MAX_CONCURRENT_JOBS = Math.max(1, Math.min(2, Number(process.env.MAX_CONCURRENT_JOBS || 1)));
+const MODE = String(process.env.SANDBOX_RUNNER_MODE || "docker").toLowerCase() === "direct" ? "direct" : "docker";
+const OFFLINE_PACKAGES = process.env.SANDBOX_OFFLINE_PACKAGES || "/opt/nuget-offline";
+const HEAP_LIMIT_HEX = process.env.SANDBOX_HEAP_LIMIT_HEX || "0x14000000";
+let activeJobs = 0;
+let networkIsolated = false;
+
+function send(res, status, payload) {
+  const body = JSON.stringify(payload);
+  res.writeHead(status, {
+    "content-type":"application/json; charset=utf-8",
+    "cache-control":"no-store",
+    "x-content-type-options":"nosniff",
+    "content-length":Buffer.byteLength(body)
+  });
+  res.end(body);
+}
+
+function authorized(req) {
+  const supplied = String(req.headers.authorization || "").replace(/^Bearer\s+/i, "");
+  if (API_TOKEN.length < 32 || !supplied) return false;
+  const a = Buffer.from(API_TOKEN);
+  const b = Buffer.from(supplied);
+  return a.length === b.length && crypto.timingSafeEqual(a,b);
+}
+
+async function readJson(req) {
+  let size = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    size += chunk.length;
+    if (size > MAX_BODY_BYTES) throw Object.assign(new Error("Request body exceeds 5 MB."), { status:413 });
+    chunks.push(chunk);
+  }
+  try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
+  catch { throw Object.assign(new Error("Body must be valid JSON."), { status:400 }); }
+}
+
+async function writeProject(workDir, files, projectFile) {
+  const safeDir = path.resolve(workDir);
+  for (const file of files) {
+    const destination = path.resolve(safeDir, file.path);
+    if (!destination.startsWith(safeDir + path.sep)) throw new Error("Project path escaped the workspace.");
+    await fs.mkdir(path.dirname(destination), { recursive:true, mode:0o700 });
+    await fs.writeFile(destination, file.content, { encoding:"utf8", mode:0o600, flag:"wx" });
+  }
+  const projectPath = path.resolve(safeDir, projectFile);
+  if (!projectPath.startsWith(safeDir + path.sep)) throw new Error("Project file escaped the workspace.");
+  await fs.access(projectPath);
+  return safeDir;
+}
+
+function collect(child, state, maxOutput) {
+  const onData = chunk => {
+    state.outputBytes += chunk.length;
+    if (state.output.length < maxOutput) state.output += chunk.toString("utf8").slice(0, maxOutput - state.output.length);
+  };
+  child.stdout.on("data", onData);
+  child.stderr.on("data", onData);
+}
+
+async function runDockerJob({ operation, projectFile, files }) {
+  const id = crypto.randomUUID();
+  const containerName = "mano-dotnet-" + id.slice(0,18);
+  await fs.mkdir(WORK_ROOT,{recursive:true});
+  const workDir = await fs.mkdtemp(path.join(WORK_ROOT, "mano-dotnet-"));
+  let processRef;
+  let timedOut = false;
+  let spawnError = null;
+  let exitCode = null;
+  const state = { output:"", outputBytes:0 };
+  const maxOutput = 32_000;
+  const started = Date.now();
+
+  try {
+    const safeDir = await writeProject(workDir, files, projectFile);
+    await fs.mkdir(path.join(safeDir, "packages"), { recursive:true, mode:0o777 });
+    await fs.chmod(safeDir,0o777);
+
+    const script = operation === "dotnet-build"
+      ? 'set -eu; dotnet restore "$1" --ignore-failed-sources --source /workspace/packages --nologo; dotnet build "$1" --no-restore --configuration Release --nologo'
+      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source /workspace/packages --nologo; dotnet test "$1" --no-restore --configuration Release --nologo';
+
+    const args = [
+      "run","--rm","--pull=never","--name",containerName,
+      "--network=none",
+      "--memory=1g","--memory-swap=1g","--cpus=1","--pids-limit=128",
+      "--read-only","--tmpfs","/tmp:rw,nosuid,nodev,size=512m",
+      "--security-opt=no-new-privileges","--cap-drop=ALL",
+      "--user","10001:10001",
+      "--env","HOME=/tmp/home",
+      "--env","DOTNET_CLI_HOME=/tmp/dotnet",
+      "--env","NUGET_PACKAGES=/tmp/nuget",
+      "--env","DOTNET_NOLOGO=1",
+      "--env","DOTNET_CLI_TELEMETRY_OPTOUT=1",
+      "--volume",safeDir + ":/workspace:rw",
+      "--workdir","/workspace",
+      "--entrypoint","/bin/sh",
+      DOTNET_IMAGE,
+      "-c",script,"mano-sandbox",projectFile
+    ];
+
+    const result = await new Promise((resolve,reject) => {
+      processRef = spawn("docker",args,{ stdio:["ignore","pipe","pipe"], env:process.env });
+      collect(processRef, state, maxOutput);
+      processRef.on("error",error=>{ spawnError=error; reject(error); });
+      processRef.on("close",code=>{ exitCode=code; resolve(code); });
+      const timer=setTimeout(async()=>{
+        timedOut=true;
+        spawn("docker",["kill",containerName],{stdio:"ignore"});
+        processRef?.kill("SIGKILL");
+      },JOB_TIMEOUT_MS);
+      processRef.on("close",()=>clearTimeout(timer));
+    });
+    if (spawnError) throw spawnError;
+    return {
+      jobId:id, operation,
+      success:result === 0 && !timedOut,
+      timedOut, exitCode,
+      durationMs:Date.now()-started,
+      output:state.output,
+      outputTruncated:state.outputBytes>maxOutput,
+      network:"disabled",
+      containerLimits:{ memory:"1 GiB", cpu:"1 core", pids:128, timeoutSeconds:JOB_TIMEOUT_MS/1000 }
+    };
+  } finally {
+    if (processRef && processRef.exitCode === null) {
+      spawn("docker",["kill",containerName],{stdio:"ignore"});
+      processRef.kill("SIGKILL");
+    }
+    await fs.rm(workDir,{recursive:true,force:true});
+  }
+}
+
+async function runDirectJob({ operation, projectFile, files }) {
+  const id = crypto.randomUUID();
+  await fs.mkdir(WORK_ROOT,{recursive:true});
+  const workDir = await fs.mkdtemp(path.join(WORK_ROOT, "mano-dotnet-"));
+  const state = { output:"", outputBytes:0 };
+  const maxOutput = 32_000;
+  const started = Date.now();
+  let processRef = null;
+  let timedOut = false;
+  let exitCode = null;
+
+  try {
+    const safeDir = await writeProject(workDir, files, projectFile);
+    const home = path.join(safeDir, ".home");
+    const nuget = path.join(safeDir, ".nuget");
+    await fs.mkdir(home, { recursive:true, mode:0o700 });
+    await fs.mkdir(nuget, { recursive:true, mode:0o700 });
+
+    const script = operation === "dotnet-build"
+      ? 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo'
+      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet test "$1" --no-restore --configuration Release --nologo';
+
+    const childEnv = {
+      PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
+      HOME: home,
+      DOTNET_CLI_HOME: home,
+      NUGET_PACKAGES: nuget,
+      DOTNET_NOLOGO: "1",
+      DOTNET_CLI_TELEMETRY_OPTOUT: "1",
+      DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1",
+      DOTNET_GCHeapHardLimit: HEAP_LIMIT_HEX,
+      DOTNET_CLI_UI_LANGUAGE: "en",
+      LANG: "C.UTF-8",
+      http_proxy: "http://127.0.0.1:9",
+      https_proxy: "http://127.0.0.1:9",
+      HTTP_PROXY: "http://127.0.0.1:9",
+      HTTPS_PROXY: "http://127.0.0.1:9",
+      ALL_PROXY: "http://127.0.0.1:9",
+      NO_PROXY: ""
+    };
+
+    let command = "/bin/sh";
+    let args;
+    if (networkIsolated) {
+      const envArgs = [];
+      for (const [key, value] of Object.entries(childEnv)) envArgs.push("--setenv", key, value);
+      args = [
+        "--unshare-all","--die-with-parent","--new-session",
+        "--ro-bind","/","/","--bind",safeDir,"/workspace",
+        "--tmpfs","/tmp","--dev","/dev","--proc","/proc",
+        "--chdir","/workspace","--clearenv",
+        ...envArgs,
+        "--","/bin/sh","-c",script,"mano-sandbox",projectFile
+      ];
+      command = "bwrap";
+    } else {
+      args = ["-c", script, "mano-sandbox", projectFile];
+    }
+
+    exitCode = await new Promise((resolve,reject) => {
+      processRef = spawn(command, args, {
+        cwd: networkIsolated ? undefined : safeDir,
+        env: networkIsolated ? { PATH: childEnv.PATH } : childEnv,
+        stdio: ["ignore","pipe","pipe"],
+        detached: !networkIsolated
+      });
+      collect(processRef, state, maxOutput);
+      processRef.on("error", reject);
+      processRef.on("close", code => resolve(code));
+      const timer = setTimeout(() => {
+        timedOut = true;
+        try {
+          if (networkIsolated) processRef.kill("SIGKILL");
+          else process.kill(-processRef.pid, "SIGKILL");
+        } catch { processRef.kill("SIGKILL"); }
+      }, JOB_TIMEOUT_MS);
+      processRef.on("close", () => clearTimeout(timer));
+    });
+
+    return {
+      jobId:id, operation,
+      success:exitCode === 0 && !timedOut,
+      timedOut, exitCode,
+      durationMs:Date.now()-started,
+      output:state.output,
+      outputTruncated:state.outputBytes>maxOutput,
+      network: networkIsolated ? "disabled" : "nuget-offline-only",
+      containerLimits:{
+        isolation: networkIsolated ? "bubblewrap: new network namespace, read-only root, private /tmp" : "process only (no network namespace)",
+        heapLimitHex: HEAP_LIMIT_HEX,
+        offlinePackageSource: OFFLINE_PACKAGES,
+        timeoutSeconds: JOB_TIMEOUT_MS/1000
+      }
+    };
+  } finally {
+    if (processRef && processRef.exitCode === null) {
+      try { process.kill(-processRef.pid, "SIGKILL"); } catch { processRef.kill("SIGKILL"); }
+    }
+    await fs.rm(workDir,{recursive:true,force:true});
+  }
+}
+
+async function detectIsolation() {
+  if (MODE !== "direct") { networkIsolated = true; return; }
+  try {
+    await new Promise((resolve,reject) => {
+      const probe = spawn("bwrap",["--unshare-all","--die-with-parent","--ro-bind","/","/","--dev","/dev","--proc","/proc","--","/bin/true"],{stdio:"ignore"});
+      probe.on("error",reject);
+      probe.on("close",code => code === 0 ? resolve() : reject(new Error("bwrap exit " + code)));
+    });
+    networkIsolated = true;
+  } catch {
+    networkIsolated = false;
+  }
+}
+
+const server=http.createServer(async(req,res)=>{
+  const route=new URL(req.url || "/", "http://localhost").pathname;
+  if(req.method==="GET" && route==="/health") return send(res,200,{ok:true,service:"Mano AI .NET Sandbox Runner",mode:MODE});
+  if(req.method==="GET" && route==="/v1/status"){
+    if(!authorized(req)) return send(res,401,{error:"Unauthorized"});
+    return send(res,200,{
+      ready:true,
+      operations:["dotnet-build","dotnet-test"],
+      runtime:".NET SDK 11",
+      mode:MODE,
+      networkIsolation:networkIsolated,
+      isolation:networkIsolated ? (MODE==="direct" ? "bubblewrap" : "docker") : "process-only",
+      offlinePackageSource: MODE==="direct" ? OFFLINE_PACKAGES : undefined
+    });
+  }
+  if(req.method!=="POST" || route!=="/v1/jobs") return send(res,404,{error:"Not found"});
+  if(!authorized(req)) return send(res,401,{error:"Unauthorized"});
+  if(activeJobs>=MAX_CONCURRENT_JOBS) return send(res,429,{error:"Sandbox is busy. Retry after the active job finishes."});
+  activeJobs++;
+  try{
+    const body=await readJson(req);
+    const operation=jobOperation(body.operation);
+    if(!operation) return send(res,400,{error:"Only dotnet-build and dotnet-test are supported."});
+    const projectFile=String(body.projectFile || "");
+    if(!safeProjectPath(projectFile)) return send(res,400,{error:"projectFile must be a safe relative .csproj path."});
+    const normalized=normalizeFiles(body.files);
+    if(!normalized.files.some(file=>file.path.toLowerCase()===projectFile.toLowerCase())) {
+      return send(res,400,{error:"The selected .csproj file must be included in files."});
+    }
+    if(MODE==="docker" && !/^[a-zA-Z0-9._:/-]{1,180}$/.test(DOTNET_IMAGE)) return send(res,500,{error:"DOTNET_SANDBOX_IMAGE is invalid."});
+    const result = MODE === "direct"
+      ? await runDirectJob({operation,projectFile,files:normalized.files})
+      : await runDockerJob({operation,projectFile,files:normalized.files});
+    return send(res,result.success?200:422,{...result,files:normalized.files.length,totalBytes:normalized.totalBytes});
+  }catch(error){
+    return send(res,Number(error && error.status)||500,{success:false,error:String(error && error.message || "Sandbox execution failed.").slice(0,600)});
+  }finally{
+    activeJobs=Math.max(0,activeJobs-1);
+  }
+});
+
+await detectIsolation();
+server.listen(PORT,"0.0.0.0",()=>console.log("Mano AI .NET Sandbox Runner listening on "+PORT+"; mode="+MODE+"; networkIsolation="+networkIsolated));
+process.on("SIGTERM",()=>server.close(()=>process.exit(0)));
