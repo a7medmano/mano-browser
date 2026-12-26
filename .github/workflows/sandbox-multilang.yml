@@ -27,9 +27,11 @@ jobs:
         run: |
           npm run check
           npm test
+          node --check ci/multilang-smoke.mjs
       - name: Build multi-language Docker image
         run: docker build --pull -f sandbox/Dockerfile.multilang -t mano-sandbox:multilang ./sandbox
       - name: Start isolated runner
+        id: start-runner
         run: |
           docker run -d --name mano-sandbox-multilang -p 8081:8081 \
             -e SANDBOX_API_TOKEN=mano-ci-smoke-token-with-more-than-32-characters \
@@ -40,7 +42,7 @@ jobs:
           SANDBOX_API_TOKEN: mano-ci-smoke-token-with-more-than-32-characters
         run: node sandbox/ci/multilang-smoke.mjs
       - name: Print runner logs on failure
-        if: failure()
+        if: failure() && steps.start-runner.outcome == 'success'
         run: docker logs mano-sandbox-multilang
       - name: Stop runner
         if: always()
