@@ -238,7 +238,7 @@ async function runDirectJob({ id: requestedId, operation, projectFile, files }) 
 
     const script = operation === "dotnet-build"
       ? 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false'
-      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false; set +e; dotnet test "$1" --no-build --no-restore --configuration Release --nologo --diag:"$TMPDIR/vstest-diag.txt"; rc=$?; if [ $rc -ne 0 ]; then echo "--- vstest diag tail ---"; tail -40 "$TMPDIR/vstest-diag.txt" 2>/dev/null; fi; exit $rc';
+      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false; set +e; dotnet test "$1" --no-build --no-restore --configuration Release --nologo --diag:"$TMPDIR/vstest-diag.txt"; rc=$?; if [ $rc -ne 0 ]; then echo "--- diag: testhost lines ---"; grep -iE "testhost|error|exception|exited|stderr|aborted" "$TMPDIR/vstest-diag.txt" 2>/dev/null | tail -25; dll=$(find . -type f -name "$(basename "${1%.csproj}").dll" -path "*/bin/Release/*" | head -1); echo "--- dotnet vstest $dll ---"; if [ -n "$dll" ]; then timeout 90 dotnet vstest "$dll" 2>&1 | tail -12; fi; fi; exit $rc';
 
     const childEnv = {
       PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
