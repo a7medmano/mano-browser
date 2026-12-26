@@ -20,3 +20,32 @@ Environment: `SANDBOX_API_TOKEN` (required, 32+ chars), `SANDBOX_RUNNER_MODE=dir
 
 API: `GET /health`, `GET /v1/status`, `POST /v1/jobs` with
 `{ "operation": "dotnet-build" | "dotnet-test", "projectFile": "path/to/App.csproj", "files": [{ "path", "content" }] }`.
+
+## Multi-language operations (branch `sandbox-multilang`)
+
+Operations: `dotnet-build`, `dotnet-test`, `node-build`, `node-test`, `python-build`,
+`python-test`, `java-build`, `java-test`. Each one keeps the .NET controls: one job at a
+time, a hard timeout (150s build / 300s test), a frozen offline package source, and a
+non-root runtime user.
+
+| language | project file | offline source | runtime |
+| --- | --- | --- | --- |
+| .NET | `*.csproj` | `/opt/nuget-offline` | dotnet SDK 11 |
+| Node | `package.json` | `/opt/npm-cache` (`npm ci --offline`) | node 22 |
+| Python | `requirements.txt` or `pyproject.toml` | `/opt/py-wheels` (`pip --no-index`) | python 3.12 |
+| Java | `pom.xml` | `/opt/m2` (`mvn -o`) | OpenJDK 21 + Maven |
+
+Image: `Dockerfile.multilang` (the original `Dockerfile` is unchanged).
+
+### Local runs: toolchains must live outside /tmp
+
+With `networkIsolation` on, jobs run under bubblewrap with `--tmpfs /tmp`, so anything
+installed under `/tmp` (a JDK, a pytest target directory) is invisible inside the job and
+shows up as `javac: not found` or `No module named pytest`. Install the toolchains
+somewhere that survives, e.g. `~/.sandbox-tools`, and pass them explicitly:
+
+```sh
+export JAVA_HOME=$HOME/.sandbox-tools/jdk21
+export SANDBOX_PYTHON_PATH=$HOME/.sandbox-tools/pylibs
+export PATH=$JAVA_HOME/bin:$PATH
+```
