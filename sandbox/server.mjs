@@ -242,13 +242,13 @@ async function runDirectJob({ id: requestedId, operation, projectFile, files }) 
 
     const script = operation === "dotnet-build"
       ? 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false'
-      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false; set +e; unset DOTNET_GCHeapHardLimit; dotnet test "$1" --no-build --no-restore --configuration Release --nologo --diag:"$TMPDIR/vstest-diag.txt"; rc=$?; if [ $rc -ne 0 ]; then echo "--- sdks ---"; dotnet --list-sdks; echo "--- runtimes ---"; dotnet --list-runtimes | head -8; dll=$(find . -type f -name "$(basename "${1%.csproj}").dll" -path "*/bin/Release/*" | head -1); th=$(find . -name testhost.dll -path "*/bin/Release/*" | head -1); echo "--- testhost direct: $th ---"; if [ -n "$th" ]; then timeout 60 dotnet exec "$th" 2>&1 | head -30; fi; echo "--- diag errors ---"; grep -iE "error|exception|exited|not found|install" "$TMPDIR/vstest-diag.txt" 2>/dev/null | tail -15; fi; exit $rc';
+      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false; set +e; unset DOTNET_GCHeapHardLimit; if grep -qE "TestingPlatformDotnetTestSupport|xunit.v3" "$1"; then dotnet run --project "$1" --no-build --configuration Release; else dotnet test "$1" --no-build --no-restore --configuration Release --nologo --diag:"$TMPDIR/vstest-diag.txt"; fi; rc=$?; if [ $rc -ne 0 ]; then echo "--- sdks ---"; dotnet --list-sdks; echo "--- runtimes ---"; dotnet --list-runtimes | head -8; dll=$(find . -type f -name "$(basename "${1%.csproj}").dll" -path "*/bin/Release/*" | head -1); th=$(find . -name testhost.dll -path "*/bin/Release/*" | head -1); echo "--- testhost direct: $th ---"; if [ -n "$th" ]; then timeout 60 dotnet exec "$th" 2>&1 | head -30; fi; echo "--- diag errors ---"; grep -iE "error|exception|exited|not found|install" "$TMPDIR/vstest-diag.txt" 2>/dev/null | tail -15; fi; exit $rc';
 
     const childEnv = {
       PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
       HOME: home,
       DOTNET_CLI_HOME: home,
-      NUGET_PACKAGES: nuget,
+      NUGET_PACKAGES: process.env.NUGET_PACKAGES || nuget,
       DOTNET_NOLOGO: "1",
       DOTNET_CLI_TELEMETRY_OPTOUT: "1",
       DOTNET_SKIP_FIRST_TIME_EXPERIENCE: "1",

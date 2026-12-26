@@ -6,6 +6,7 @@ ENV SANDBOX_WORK_ROOT=/opt/mano-ai-sandbox
 ENV SANDBOX_RUNNER_MODE=direct
 ENV SANDBOX_OFFLINE_PACKAGES=/opt/nuget-offline
 ENV DOTNET_ROOT=/usr/share/dotnet
+ENV NUGET_PACKAGES=/opt/nuget-frozen
 ENV DOTNET_CLI_TELEMETRY_OPTOUT=1
 ENV DOTNET_NOLOGO=1
 ENV DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1
@@ -44,13 +45,16 @@ RUN mkdir -p /opt/nuget-offline /tmp/warm \
     && cd .. \
     && printf '%s\n' '<Project Sdk="Microsoft.NET.Sdk">' '<PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>' '<ItemGroup>' '<PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />' '<PackageReference Include="xunit" Version="2.9.2" />' '<PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />' '</ItemGroup></Project>' > pinned.csproj \
     && dotnet restore pinned.csproj --packages /opt/nuget-cache > /dev/null \
+    && printf '%s\n' '<Project Sdk="Microsoft.NET.Sdk">' '<PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType><TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport></PropertyGroup>' '<ItemGroup><PackageReference Include="xunit.v3" Version="4.0.4" /></ItemGroup></Project>' > v3.csproj \
+    && dotnet restore v3.csproj --packages /opt/nuget-cache > /dev/null \
     && dotnet restore tests/tests.csproj --packages /opt/nuget-cache > /dev/null \
     && find /opt/nuget-cache -name '*.nupkg' -exec cp -n {} /opt/nuget-offline/ \; \
-    && rm -f /opt/nuget-offline/xunit.runner.visualstudio.3.* /opt/nuget-offline/xunit.v3.* /opt/nuget-offline/xunit.runner.visualstudio.4.* \
+    && cp -a /opt/nuget-cache /opt/nuget-frozen \
     && rm -rf /tmp/warm /opt/nuget-cache \
-    && ls /opt/nuget-offline | wc -l
+    && ls /opt/nuget-offline | wc -l \
+    && ls /opt/nuget-frozen | wc -l
 
-RUN mkdir -p /opt/mano-ai-sandbox && chown -R node:node /app /opt/mano-ai-sandbox /opt/nuget-offline
+RUN mkdir -p /opt/mano-ai-sandbox && chown -R node:node /app /opt/mano-ai-sandbox /opt/nuget-offline /opt/nuget-frozen
 USER node
 
 EXPOSE 8081
