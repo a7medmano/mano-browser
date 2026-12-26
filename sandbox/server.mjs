@@ -11,8 +11,8 @@ const WORK_ROOT = path.resolve(process.env.SANDBOX_WORK_ROOT || "/opt/mano-ai-sa
 const API_TOKEN = process.env.SANDBOX_API_TOKEN || "";
 const DOTNET_IMAGE = process.env.DOTNET_SANDBOX_IMAGE || "mcr.microsoft.com/dotnet/sdk:11.0";
 const MAX_BODY_BYTES = 5 * 1024 * 1024;
-const JOB_TIMEOUT_MS = Number(process.env.SANDBOX_JOB_TIMEOUT_MS || 90_000);
-const TEST_TIMEOUT_MS = Number(process.env.SANDBOX_TEST_TIMEOUT_MS || 175_000);
+const JOB_TIMEOUT_MS = Number(process.env.SANDBOX_JOB_TIMEOUT_MS || 150_000);
+const TEST_TIMEOUT_MS = Number(process.env.SANDBOX_TEST_TIMEOUT_MS || 300_000);
 const MAX_CONCURRENT_JOBS = Math.max(1, Math.min(2, Number(process.env.MAX_CONCURRENT_JOBS || 1)));
 const MAX_QUEUE = Math.max(0, Math.min(8, Number(process.env.MAX_QUEUED_JOBS || 4)));
 const MODE = String(process.env.SANDBOX_RUNNER_MODE || "docker").toLowerCase() === "direct" ? "direct" : "docker";
@@ -261,13 +261,17 @@ async function runDirectJob({ operation, projectFile, files }) {
     });
 
     const peakRssMb = Math.round(peakRssKb / 1024);
-    console.log(`job ${id} ${operation} exit=${exitCode} durationMs=${Date.now()-started} peakRssMb=${peakRssMb} timedOut=${timedOut}`);
+    const elapsed = Date.now()-started;
+    const limitMs = operation === "dotnet-test" ? TEST_TIMEOUT_MS : JOB_TIMEOUT_MS;
+    const nearLimit = elapsed > limitMs * 0.8;
+    console.log(`job ${id} ${operation} exit=${exitCode} durationMs=${elapsed} peakRssMb=${peakRssMb} timedOut=${timedOut} limitMs=${limitMs}` + (nearLimit ? " NEAR_LIMIT" : ""));
     return {
       jobId:id, operation,
       success:exitCode === 0 && !timedOut,
       timedOut, exitCode,
       durationMs:Date.now()-started,
       peakRssMb,
+      nearTimeLimit: elapsed > limitMs * 0.8,
       output:state.output,
       outputTruncated:state.outputBytes>maxOutput,
       network: networkIsolated ? "disabled" : "nuget-offline-only",
@@ -334,6 +338,7 @@ const server=http.createServer(async(req,res)=>{
       mode:MODE,
       networkIsolation:networkIsolated,
       isolation:networkIsolated ? (MODE==="direct" ? "bubblewrap" : "docker") : "process-only",
+      environmentVariableNames:Object.keys(process.env).sort(),
       offlinePackageSource: MODE==="direct" ? OFFLINE_PACKAGES : undefined
     });
   }
