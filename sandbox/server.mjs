@@ -198,8 +198,8 @@ async function runDirectJob({ operation, projectFile, files }) {
     await fs.mkdir(nuget, { recursive:true, mode:0o700 });
 
     const script = operation === "dotnet-build"
-      ? 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false'
-      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet test "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false';
+      ? 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false'
+      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet test "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false';
 
     const childEnv = {
       PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
@@ -278,8 +278,11 @@ async function runDirectJob({ operation, projectFile, files }) {
       }
     };
   } finally {
-    if (processRef && processRef.exitCode === null) killTree(processRef);
-    else if (processRef) killTree(processRef);
+    if (processRef) {
+      killTree(processRef);
+      await new Promise(resolve => setTimeout(resolve, 250));
+      killTree(processRef);
+    }
     await fs.rm(workDir,{recursive:true,force:true});
   }
 }
