@@ -18,6 +18,7 @@ const MAX_QUEUE = Math.max(0, Math.min(8, Number(process.env.MAX_QUEUED_JOBS || 
 const MODE = String(process.env.SANDBOX_RUNNER_MODE || "docker").toLowerCase() === "direct" ? "direct" : "docker";
 const OFFLINE_PACKAGES = process.env.SANDBOX_OFFLINE_PACKAGES || "/opt/nuget-offline";
 const PYTHON_WHEELS = process.env.SANDBOX_PYTHON_WHEELS || "/opt/py-wheels";
+const PYTHON_PACKAGES = process.env.SANDBOX_PYTHON_PATH || "/opt/python-packages";
 const NPM_CACHE = process.env.SANDBOX_NPM_CACHE || "/opt/npm-cache";
 const MAVEN_REPO = process.env.SANDBOX_MAVEN_REPO || "/opt/m2";
 const HEAP_LIMIT_HEX = process.env.SANDBOX_HEAP_LIMIT_HEX || "0x14000000";
@@ -69,12 +70,12 @@ async function readJson(req) {
 const SCRIPTS = {
   "dotnet-build": () => 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false',
   "dotnet-test": () => DOTNET_TEST_SCRIPT(),
-  "node-build": () => 'set -eu; if [ -f package-lock.json ]; then npm ci --offline --no-audit --no-fund; elif grep -q "\"dependencies\": *{" package.json 2>/dev/null; then npm install --offline --no-audit --no-fund; fi; npm run build --if-present',
-  "node-test": () => 'set -eu; if [ -f package-lock.json ]; then npm ci --offline --no-audit --no-fund; elif grep -q "\"dependencies\": *{" package.json 2>/dev/null; then npm install --offline --no-audit --no-fund; fi; npm run build --if-present; npm test --silent',
-  "python-build": () => 'set -eu; export PYTHONPATH="' + PYTHON_WHEELS + '${PYTHONPATH:+:$PYTHONPATH}"; if [ -f requirements.txt ]; then pip3 install --no-index --find-links ' + PYTHON_WHEELS + ' --disable-pip-version-check -q -r requirements.txt; fi; python3 -m compileall -q .',
-  "python-test": () => 'set -eu; export PYTHONPATH="' + PYTHON_WHEELS + '${PYTHONPATH:+:$PYTHONPATH}"; if [ -f requirements.txt ]; then pip3 install --no-index --find-links ' + PYTHON_WHEELS + ' --disable-pip-version-check -q -r requirements.txt; fi; python3 -m pytest -q',
-  "java-build": () => 'set -eu; if command -v mvn >/dev/null 2>&1 && [ -f pom.xml ]; then mvn -o -q -B -DskipTests package; else JC="$(command -v javac || echo "${JAVA_HOME:-}/bin/javac")"; mkdir -p target/classes && find . -name "*.java" > .sources && "$JC" -d target/classes @.sources; fi',
-  "java-test": () => 'set -eu; if command -v mvn >/dev/null 2>&1 && [ -f pom.xml ]; then mvn -o -B test; else JC="$(command -v javac || echo "${JAVA_HOME:-}/bin/javac")"; JV="$(command -v java || echo "${JAVA_HOME:-}/bin/java")"; mkdir -p target/classes && find . -name "*.java" > .sources && "$JC" -d target/classes @.sources && main=$(grep -rl "static void main" --include="*.java" . | head -1) && cls=$(basename "$main" .java) && "$JV" -cp target/classes "$cls"; fi'
+  "node-build": () => 'set -eu; if [ -f package-lock.json ]; then npm ci --offline --ignore-scripts --no-audit --no-fund; elif grep -q "\"dependencies\": *{" package.json 2>/dev/null; then npm install --offline --ignore-scripts --no-audit --no-fund; fi; npm run build --if-present',
+  "node-test": () => 'set -eu; if [ -f package-lock.json ]; then npm ci --offline --ignore-scripts --no-audit --no-fund; elif grep -q "\"dependencies\": *{" package.json 2>/dev/null; then npm install --offline --ignore-scripts --no-audit --no-fund; fi; npm run build --if-present; npm test --silent',
+  "python-build": () => 'set -eu; export PYTHONPATH="' + PYTHON_PACKAGES + '${PYTHONPATH:+:$PYTHONPATH}"; if [ -f requirements.txt ]; then pip3 install --no-index --find-links ' + PYTHON_WHEELS + ' --target ' + PYTHON_PACKAGES + ' --disable-pip-version-check --no-warn-script-location -q -r requirements.txt; fi; python3 -m compileall -q .',
+  "python-test": () => 'set -eu; export PYTHONPATH="' + PYTHON_PACKAGES + '${PYTHONPATH:+:$PYTHONPATH}"; if [ -f requirements.txt ]; then pip3 install --no-index --find-links ' + PYTHON_WHEELS + ' --target ' + PYTHON_PACKAGES + ' --disable-pip-version-check --no-warn-script-location -q -r requirements.txt; fi; python3 -m pytest -q',
+  "java-build": () => 'set -eu; if command -v mvn >/dev/null 2>&1 && [ -f pom.xml ]; then mvn -o -Dmaven.repo.local=' + MAVEN_REPO + ' -q -B -DskipTests package; else JC="$(command -v javac || echo "${JAVA_HOME:-}/bin/javac")"; mkdir -p target/classes && find . -name "*.java" > .sources && "$JC" -d target/classes @.sources; fi',
+  "java-test": () => 'set -eu; if command -v mvn >/dev/null 2>&1 && [ -f pom.xml ]; then mvn -o -Dmaven.repo.local=' + MAVEN_REPO + ' -B test; else JC="$(command -v javac || echo "${JAVA_HOME:-}/bin/javac")"; JV="$(command -v java || echo "${JAVA_HOME:-}/bin/java")"; mkdir -p target/classes && find . -name "*.java" > .sources && "$JC" -d target/classes @.sources && main=$(grep -rl "static void main" --include="*.java" . | head -1) && cls=$(basename "$main" .java) && "$JV" -cp target/classes "$cls"; fi'
 };
 
 function DOTNET_TEST_SCRIPT() {
