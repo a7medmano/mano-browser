@@ -1,0 +1,47 @@
+name: Multi-language sandbox image
+on:
+  push:
+    branches:
+      - sandbox-multilang
+    paths:
+      - "sandbox/**"
+      - ".github/workflows/sandbox-multilang.yml"
+  pull_request:
+    paths:
+      - "sandbox/**"
+      - ".github/workflows/sandbox-multilang.yml"
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  sandbox-multilang:
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Check runner source and security tests
+        working-directory: sandbox
+        run: |
+          npm run check
+          npm test
+      - name: Build multi-language Docker image
+        run: docker build --pull -f sandbox/Dockerfile.multilang -t mano-sandbox:multilang ./sandbox
+      - name: Start isolated runner
+        run: |
+          docker run -d --name mano-sandbox-multilang -p 8081:8081 \
+            -e SANDBOX_API_TOKEN=mano-ci-smoke-token-with-more-than-32-characters \
+            mano-sandbox:multilang
+      - name: Verify isolation and execute six build/test jobs
+        env:
+          SANDBOX_BASE_URL: http://127.0.0.1:8081
+          SANDBOX_API_TOKEN: mano-ci-smoke-token-with-more-than-32-characters
+        run: node sandbox/ci/multilang-smoke.mjs
+      - name: Print runner logs on failure
+        if: failure()
+        run: docker logs mano-sandbox-multilang
+      - name: Stop runner
+        if: always()
+        run: docker rm -f mano-sandbox-multilang || true
