@@ -4,7 +4,7 @@ import path from "node:path";
 import fs from "node:fs/promises";
 import { readFileSync, readdirSync } from "node:fs";
 import { spawn } from "node:child_process";
-import { normalizeFiles, jobOperation, safeProjectPath } from "./security.mjs";
+import { normalizeFiles, jobOperation, safeProjectPath, languageOf } from "./security.mjs";
 
 const PORT = Number(process.env.PORT || 8081);
 const WORK_ROOT = path.resolve(process.env.SANDBOX_WORK_ROOT || "/opt/mano-ai-sandbox");
@@ -17,6 +17,9 @@ const MAX_CONCURRENT_JOBS = Math.max(1, Math.min(2, Number(process.env.MAX_CONCU
 const MAX_QUEUE = Math.max(0, Math.min(8, Number(process.env.MAX_QUEUED_JOBS || 4)));
 const MODE = String(process.env.SANDBOX_RUNNER_MODE || "docker").toLowerCase() === "direct" ? "direct" : "docker";
 const OFFLINE_PACKAGES = process.env.SANDBOX_OFFLINE_PACKAGES || "/opt/nuget-offline";
+const PYTHON_WHEELS = process.env.SANDBOX_PYTHON_WHEELS || "/opt/py-wheels";
+const NPM_CACHE = process.env.SANDBOX_NPM_CACHE || "/opt/npm-cache";
+const MAVEN_REPO = process.env.SANDBOX_MAVEN_REPO || "/opt/m2";
 const HEAP_LIMIT_HEX = process.env.SANDBOX_HEAP_LIMIT_HEX || "0x14000000";
 let activeJobs = 0;
 let networkIsolated = false;
@@ -59,6 +62,23 @@ async function readJson(req) {
   }
   try { return JSON.parse(Buffer.concat(chunks).toString("utf8")); }
   catch { throw Object.assign(new Error("Body must be valid JSON."), { status:400 }); }
+}
+
+// Per-language scripts. Each one keeps the same controls as the .NET path:
+// a frozen offline package source, no network, one job at a time, a hard timeout.
+const SCRIPTS = {
+  "dotnet-build": () => 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false',
+  "dotnet-test": () => DOTNET_TEST_SCRIPT(),
+  "node-build": () => 'set -eu; if [ -f package-lock.json ]; then npm ci --offline --no-audit --no-fund; elif grep -q "\"dependencies\": *{" package.json 2>/dev/null; then npm install --offline --no-audit --no-fund; fi; npm run build --if-present',
+  "node-test": () => 'set -eu; if [ -f package-lock.json ]; then npm ci --offline --no-audit --no-fund; elif grep -q "\"dependencies\": *{" package.json 2>/dev/null; then npm install --offline --no-audit --no-fund; fi; npm run build --if-present; npm test --silent',
+  "python-build": () => 'set -eu; export PYTHONPATH="' + PYTHON_WHEELS + '${PYTHONPATH:+:$PYTHONPATH}"; if [ -f requirements.txt ]; then pip3 install --no-index --find-links ' + PYTHON_WHEELS + ' --disable-pip-version-check -q -r requirements.txt; fi; python3 -m compileall -q .',
+  "python-test": () => 'set -eu; export PYTHONPATH="' + PYTHON_WHEELS + '${PYTHONPATH:+:$PYTHONPATH}"; if [ -f requirements.txt ]; then pip3 install --no-index --find-links ' + PYTHON_WHEELS + ' --disable-pip-version-check -q -r requirements.txt; fi; python3 -m pytest -q',
+  "java-build": () => 'set -eu; if command -v mvn >/dev/null 2>&1 && [ -f pom.xml ]; then mvn -o -q -B -DskipTests package; else JC="$(command -v javac || echo "${JAVA_HOME:-}/bin/javac")"; mkdir -p target/classes && find . -name "*.java" > .sources && "$JC" -d target/classes @.sources; fi',
+  "java-test": () => 'set -eu; if command -v mvn >/dev/null 2>&1 && [ -f pom.xml ]; then mvn -o -B test; else JC="$(command -v javac || echo "${JAVA_HOME:-}/bin/javac")"; JV="$(command -v java || echo "${JAVA_HOME:-}/bin/java")"; mkdir -p target/classes && find . -name "*.java" > .sources && "$JC" -d target/classes @.sources && main=$(grep -rl "static void main" --include="*.java" . | head -1) && cls=$(basename "$main" .java) && "$JV" -cp target/classes "$cls"; fi'
+};
+
+function DOTNET_TEST_SCRIPT() {
+  return 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false; set +e; unset DOTNET_GCHeapHardLimit; if grep -qE "TestingPlatformDotnetTestSupport|xunit.v3" "$1"; then dotnet run --project "$1" --no-build --configuration Release; else dotnet test "$1" --no-build --no-restore --configuration Release --nologo --diag:"$TMPDIR/vstest-diag.txt"; fi; rc=$?; if [ $rc -ne 0 ]; then echo "--- sdks ---"; dotnet --list-sdks; echo "--- runtimes ---"; dotnet --list-runtimes | head -8; dll=$(find . -type f -name "$(basename "${1%.csproj}").dll" -path "*/bin/Release/*" | head -1); th=$(find . -name testhost.dll -path "*/bin/Release/*" | head -1); echo "--- testhost direct: $th ---"; if [ -n "$th" ]; then timeout 60 dotnet exec "$th" 2>&1 | head -30; fi; echo "--- diag errors ---"; grep -iE "error|exception|exited|not found|install" "$TMPDIR/vstest-diag.txt" 2>/dev/null | tail -15; fi; exit $rc';
 }
 
 async function writeProject(workDir, files, projectFile) {
@@ -240,14 +260,14 @@ async function runDirectJob({ id: requestedId, operation, projectFile, files }) 
     const tmpDir = path.join(safeDir, ".tmp");
     await fs.mkdir(tmpDir, { recursive:true, mode:0o700 });
 
-    const script = operation === "dotnet-build"
-      ? 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false'
-      : 'set -eu; dotnet restore "$1" --ignore-failed-sources --source ' + OFFLINE_PACKAGES + ' --nologo; dotnet build "$1" --no-restore --configuration Release --nologo --disable-build-servers -p:UseSharedCompilation=false -m:1 -nodeReuse:false; set +e; unset DOTNET_GCHeapHardLimit; if grep -qE "TestingPlatformDotnetTestSupport|xunit.v3" "$1"; then dotnet run --project "$1" --no-build --configuration Release; else dotnet test "$1" --no-build --no-restore --configuration Release --nologo --diag:"$TMPDIR/vstest-diag.txt"; fi; rc=$?; if [ $rc -ne 0 ]; then echo "--- sdks ---"; dotnet --list-sdks; echo "--- runtimes ---"; dotnet --list-runtimes | head -8; dll=$(find . -type f -name "$(basename "${1%.csproj}").dll" -path "*/bin/Release/*" | head -1); th=$(find . -name testhost.dll -path "*/bin/Release/*" | head -1); echo "--- testhost direct: $th ---"; if [ -n "$th" ]; then timeout 60 dotnet exec "$th" 2>&1 | head -30; fi; echo "--- diag errors ---"; grep -iE "error|exception|exited|not found|install" "$TMPDIR/vstest-diag.txt" 2>/dev/null | tail -15; fi; exit $rc';
+    const script = SCRIPTS[operation]();
 
     const childEnv = {
       PATH: process.env.PATH || "/usr/local/bin:/usr/bin:/bin",
       HOME: home,
       DOTNET_CLI_HOME: home,
+      PYTHONPATH: process.env.SANDBOX_PYTHON_PATH || "",
+      JAVA_HOME: process.env.JAVA_HOME || "",
       NUGET_PACKAGES: process.env.NUGET_PACKAGES || nuget,
       DOTNET_NOLOGO: "1",
       DOTNET_CLI_TELEMETRY_OPTOUT: "1",
@@ -303,13 +323,13 @@ async function runDirectJob({ id: requestedId, operation, projectFile, files }) 
       const timer = setTimeout(() => {
         timedOut = true;
         killTree(processRef);
-      }, operation === "dotnet-test" ? TEST_TIMEOUT_MS : JOB_TIMEOUT_MS);
+      }, String(operation).endsWith("-test") ? TEST_TIMEOUT_MS : JOB_TIMEOUT_MS);
       processRef.on("close", () => clearTimeout(timer));
     });
 
     const peakRssMb = Math.round(peakRssKb / 1024);
     const elapsed = Date.now()-started;
-    const limitMs = operation === "dotnet-test" ? TEST_TIMEOUT_MS : JOB_TIMEOUT_MS;
+    const limitMs = String(operation).endsWith("-test") ? TEST_TIMEOUT_MS : JOB_TIMEOUT_MS;
     const nearLimit = elapsed > limitMs * 0.8;
     console.log(`job ${id} ${operation} exit=${exitCode} durationMs=${elapsed} peakRssMb=${peakRssMb} cpuSeconds=${cpuSeconds} timedOut=${timedOut} limitMs=${limitMs}` + (nearLimit ? " NEAR_LIMIT" : ""));
     return {
@@ -381,8 +401,8 @@ const server=http.createServer(async(req,res)=>{
     if(!authorized(req)) return send(res,401,{error:"Unauthorized"});
     return send(res,200,{
       ready:true,
-      operations:["dotnet-build","dotnet-test"],
-      runtime:".NET SDK 11",
+      operations:[...Object.keys(SCRIPTS)],
+      runtime:".NET SDK 11, Node, Python 3, Java (Maven)",
       mode:MODE,
       networkIsolation:networkIsolated,
       isolation:networkIsolated ? (MODE==="direct" ? "bubblewrap" : "docker") : "process-only",
@@ -404,10 +424,10 @@ const server=http.createServer(async(req,res)=>{
   try{
     const body=await readJson(req);
     const operation=jobOperation(body.operation);
-    if(!operation) return send(res,400,{error:"Only dotnet-build and dotnet-test are supported."});
+    if(!operation) return send(res,400,{error:"Unsupported operation. Use dotnet-build, dotnet-test, node-build, node-test, python-build, python-test, java-build or java-test."});
     const projectFile=String(body.projectFile || "");
-    if(!safeProjectPath(projectFile)) return send(res,400,{error:"projectFile must be a safe relative .csproj path."});
-    const normalized=normalizeFiles(body.files);
+    if(!safeProjectPath(projectFile, languageOf(operation))) return send(res,400,{error:"projectFile must be a safe relative project file for this language (csproj, package.json, requirements.txt/pyproject.toml or pom.xml)."});
+    const normalized=normalizeFiles(body.files, languageOf(operation));
     if(!normalized.files.some(file=>file.path.toLowerCase()===projectFile.toLowerCase())) {
       return send(res,400,{error:"The selected .csproj file must be included in files."});
     }

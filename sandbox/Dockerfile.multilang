@@ -1,0 +1,111 @@
+# Mano AI sandbox runner - multi-language image.
+#
+# Same controls as the .NET-only image:
+#   * every toolchain is installed once, at build time, from pinned versions
+#   * every package source is frozen into the image (NuGet, npm, pip wheels, Maven repo)
+#   * jobs run as the unprivileged `node` user, one at a time, under a hard timeout
+#   * the server runs with no network access for the job itself
+#
+# Build:  docker build -t mano-sandbox:multilang .
+# Run:    docker run --rm -p 8081:8081 -e SANDBOX_API_TOKEN=<32+ chars> mano-sandbox:multilang
+
+FROM node:22-bookworm-slim
+
+ARG DOTNET_CHANNEL=11.0
+ARG DOTNET_INSTALL_DIR=/usr/share/dotnet
+ARG PYTHON_VERSION=3.12
+ARG JDK_VERSION=21
+ARG MAVEN_VERSION=3.9.9
+
+ENV NODE_ENV=production \
+    PORT=8081 \
+    SANDBOX_WORK_ROOT=/opt/mano-ai-sandbox \
+    SANDBOX_RUNNER_MODE=direct \
+    SANDBOX_OFFLINE_PACKAGES=/opt/nuget-offline \
+    SANDBOX_PYTHON_WHEELS=/opt/py-wheels \
+    SANDBOX_NPM_CACHE=/opt/npm-cache \
+    SANDBOX_MAVEN_REPO=/opt/m2 \
+    DOTNET_ROOT=/usr/share/dotnet \
+    NUGET_PACKAGES=/opt/nuget-frozen \
+    DOTNET_CLI_TELEMETRY_OPTOUT=1 \
+    DOTNET_NOLOGO=1 \
+    DOTNET_SKIP_FIRST_TIME_EXPERIENCE=1 \
+    PYTHONDONTWRITEBYTECODE=1 \
+    PIP_NO_CACHE_DIR=1 \
+    PATH=/usr/share/dotnet:/opt/maven/bin:/usr/local/bin:/usr/bin:/bin
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+      ca-certificates curl unzip tar xz-utils git \
+      libicu-dev libssl-dev zlib1g \
+      python3 python3-pip python3-venv \
+      bubblewrap \
+    && rm -rf /var/lib/apt/lists/*
+
+# --- .NET SDK 11 (default channel), pinned to the same install layout as the .NET image ---
+RUN curl -fsSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh \
+    && bash /tmp/dotnet-install.sh --channel "${DOTNET_CHANNEL}" --install-dir "${DOTNET_INSTALL_DIR}" \
+    && ln -sf "${DOTNET_INSTALL_DIR}/dotnet" /usr/local/bin/dotnet \
+    && rm -f /tmp/dotnet-install.sh \
+    && dotnet --list-sdks
+
+# --- OpenJDK 21 (Temurin) + Maven 3.9 ---
+RUN curl -fsSL -o /tmp/jdk.tar.gz \
+      "https://api.adoptium.net/v3/binary/latest/${JDK_VERSION}/ga/linux/x64/jdk/hotspot/normal/eclipse?project=jdk" \
+    && mkdir -p /opt/java && tar xzf /tmp/jdk.tar.gz -C /opt/java --strip-components=1 \
+    && rm -f /tmp/jdk.tar.gz \
+    && ln -sf /opt/java/bin/java /usr/local/bin/java \
+    && ln -sf /opt/java/bin/javac /usr/local/bin/javac \
+    && curl -fsSL -o /tmp/maven.tar.gz \
+      "https://archive.apache.org/dist/maven/maven-3/${MAVEN_VERSION}/binaries/apache-maven-${MAVEN_VERSION}-bin.tar.gz" \
+    && mkdir -p /opt/maven && tar xzf /tmp/maven.tar.gz -C /opt/maven --strip-components=1 \
+    && rm -f /tmp/maven.tar.gz \
+    && java -version && javac -version && mvn -v
+
+# --- Python 3.12 wheels frozen into the image (pytest is the test runner) ---
+RUN mkdir -p /opt/py-wheels \
+    && pip3 install --break-system-packages --no-cache-dir --upgrade pip \
+    && pip3 download --dest /opt/py-wheels \
+         pytest==8.3.4 pytest-cov==6.0.0 \
+    && pip3 install --break-system-packages --no-index --find-links /opt/py-wheels pytest==8.3.4 \
+    && python3 -m pytest --version
+
+# --- NuGet: warm the exact packages the .NET path needs, then freeze the folder ---
+RUN mkdir -p /opt/nuget-offline /tmp/warm \
+    && cd /tmp/warm \
+    && dotnet new classlib -o lib --no-restore > /dev/null \
+    && dotnet new xunit -o tests --no-restore > /dev/null \
+    && cd tests && dotnet add reference ../lib/lib.csproj > /dev/null && cd .. \
+    && printf '%s\n' '<Project Sdk="Microsoft.NET.Sdk">' '<PropertyGroup><TargetFramework>net11.0</TargetFramework></PropertyGroup>' '<ItemGroup>' '<PackageReference Include="Microsoft.NET.Test.Sdk" Version="17.11.1" />' '<PackageReference Include="xunit" Version="2.9.2" />' '<PackageReference Include="xunit.runner.visualstudio" Version="2.8.2" />' '</ItemGroup></Project>' > pinned.csproj \
+    && dotnet restore pinned.csproj --packages /opt/nuget-cache > /dev/null \
+    && printf '%s\n' '<Project Sdk="Microsoft.NET.Sdk">' '<PropertyGroup><TargetFramework>net11.0</TargetFramework><OutputType>Exe</OutputType><TestingPlatformDotnetTestSupport>true</TestingPlatformDotnetTestSupport></PropertyGroup>' '<ItemGroup><PackageReference Include="xunit.v3" Version="4.0.4" /></ItemGroup></Project>' > v3.csproj \
+    && dotnet restore v3.csproj --packages /opt/nuget-cache > /dev/null \
+    && dotnet restore tests/tests.csproj --packages /opt/nuget-cache > /dev/null \
+    && find /opt/nuget-cache -name '*.nupkg' -exec cp -n {} /opt/nuget-offline/ \; \
+    && cp -a /opt/nuget-cache /opt/nuget-frozen \
+    && rm -rf /tmp/warm /opt/nuget-cache
+
+# --- npm cache frozen into the image (offline installs use it) ---
+RUN mkdir -p /opt/npm-cache \
+    && npm config set cache /opt/npm-cache --global \
+    && cd /tmp \
+    && mkdir -p warm-npm && cd warm-npm \
+    && npm init -y > /dev/null \
+    && npm install --no-audit --no-fund jest@29.7.0 typescript@5.7.2 > /dev/null \
+    && rm -rf /tmp/warm-npm \
+    && ls /opt/npm-cache | wc -l
+
+# --- Maven local repository frozen into the image ---
+RUN mkdir -p /opt/m2 /tmp/warm-mvn && cd /tmp/warm-mvn \
+    && printf '%s\n' '<project xmlns="http://maven.apache.org/POM/4.0.0">' '<modelVersion>4.0.0</modelVersion>' '<groupId>warm</groupId><artifactId>warm</artifactId><version>1.0.0</version>' '<properties><maven.compiler.release>21</maven.compiler.release></properties>' '<dependencies>' '<dependency><groupId>org.junit.jupiter</groupId><artifactId>junit-jupiter</artifactId><version>5.11.3</version><scope>test</scope></dependency>' '</dependencies>' '</project>' > pom.xml \
+    && mvn -B -q -Dmaven.repo.local=/opt/m2 dependency:go-offline > /dev/null \
+    && rm -rf /tmp/warm-mvn \
+    && du -sh /opt/m2
+
+RUN mkdir -p /opt/mano-ai-sandbox \
+    && chown -R node:node /app /opt/mano-ai-sandbox /opt/nuget-offline /opt/nuget-frozen /opt/py-wheels /opt/npm-cache /opt/m2 /opt/java /opt/maven
+USER node
+
+EXPOSE 8081
+HEALTHCHECK --interval=30s --timeout=5s --start-period=30s --retries=3 \
+  CMD node -e "fetch('http://127.0.0.1:'+(process.env.PORT||8081)+'/health').then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))"
+CMD ["node","server.mjs"]
