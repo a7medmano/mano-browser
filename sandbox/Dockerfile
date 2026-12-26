@@ -14,12 +14,17 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates curl libicu-dev bubblewrap \
     && rm -rf /var/lib/apt/lists/*
 
-# .NET SDK 11 in a shared location the unprivileged runtime user can execute.
+# .NET SDKs in a shared location the unprivileged runtime user can execute.
+# 11 is the default (highest); 10 and 8 ship their own targeting packs and runtimes,
+# so projects that target net8.0 / net10.0 build offline without downloading packs.
 RUN curl -sSL https://dot.net/v1/dotnet-install.sh -o /tmp/dotnet-install.sh \
-    && bash /tmp/dotnet-install.sh --channel 10.0 --install-dir /usr/share/dotnet --no-path \
+    && for channel in 11.0 10.0 8.0; do \
+         bash /tmp/dotnet-install.sh --channel "$channel" --install-dir /usr/share/dotnet --no-path; \
+       done \
     && ln -s /usr/share/dotnet/dotnet /usr/bin/dotnet \
     && rm -f /tmp/dotnet-install.sh \
-    && dotnet --version
+    && dotnet --list-sdks \
+    && dotnet --list-runtimes | head -20
 
 WORKDIR /app
 COPY package.json ./
