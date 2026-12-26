@@ -20,6 +20,15 @@ const OFFLINE_PACKAGES = process.env.SANDBOX_OFFLINE_PACKAGES || "/opt/nuget-off
 const HEAP_LIMIT_HEX = process.env.SANDBOX_HEAP_LIMIT_HEX || "0x14000000";
 let activeJobs = 0;
 let networkIsolated = false;
+const jobResults = new Map();
+const MAX_STORED_JOBS = 20;
+function rememberJob(id, payload) {
+  jobResults.set(id, payload);
+  while (jobResults.size > MAX_STORED_JOBS) {
+    const oldest = jobResults.keys().next().value;
+    jobResults.delete(oldest);
+  }
+}
 
 function send(res, status, payload) {
   const body = JSON.stringify(payload);
@@ -98,6 +107,32 @@ function treeRssKb(rootPid) {
   return total;
 }
 
+function treeCpuSeconds(rootPid) {
+  let total = 0;
+  const pending = [rootPid];
+  const seen = new Set();
+  while (pending.length) {
+    const pid = pending.pop();
+    if (!pid || seen.has(pid)) continue;
+    seen.add(pid);
+    try {
+      const stat = readFileSync("/proc/" + pid + "/stat", "utf8");
+      const close = stat.lastIndexOf(")");
+      const fields = stat.slice(close + 2).split(" ");
+      total += (Number(fields[11]) + Number(fields[12])) / 100;
+    } catch { /* process exited */ }
+    try {
+      for (const task of readdirSync("/proc/" + pid + "/task")) {
+        try {
+          const kids = readFileSync("/proc/" + pid + "/task/" + task + "/children", "utf8").trim();
+          if (kids) for (const kid of kids.split(/\s+/)) pending.push(Number(kid));
+        } catch { /* task gone */ }
+      }
+    } catch { /* process gone */ }
+  }
+  return Math.round(total * 100) / 100;
+}
+
 function collect(child, state, maxOutput) {  const onData = chunk => {
     state.outputBytes += chunk.length;
     if (state.output.length < maxOutput) state.output += chunk.toString("utf8").slice(0, maxOutput - state.output.length);
@@ -106,8 +141,8 @@ function collect(child, state, maxOutput) {  const onData = chunk => {
   child.stderr.on("data", onData);
 }
 
-async function runDockerJob({ operation, projectFile, files }) {
-  const id = crypto.randomUUID();
+async function runDockerJob({ id: requestedId, operation, projectFile, files }) {
+  const id = requestedId || crypto.randomUUID();
   const containerName = "mano-dotnet-" + id.slice(0,18);
   await fs.mkdir(WORK_ROOT,{recursive:true});
   const workDir = await fs.mkdtemp(path.join(WORK_ROOT, "mano-dotnet-"));
@@ -179,8 +214,8 @@ async function runDockerJob({ operation, projectFile, files }) {
   }
 }
 
-async function runDirectJob({ operation, projectFile, files }) {
-  const id = crypto.randomUUID();
+async function runDirectJob({ id: requestedId, operation, projectFile, files }) {
+  const id = requestedId || crypto.randomUUID();
   await fs.mkdir(WORK_ROOT,{recursive:true});
   const workDir = await fs.mkdtemp(path.join(WORK_ROOT, "mano-dotnet-"));
   const state = { output:"", outputBytes:0 };
@@ -190,6 +225,7 @@ async function runDirectJob({ operation, projectFile, files }) {
   let timedOut = false;
   let exitCode = null;
   let peakRssKb = 0;
+  let cpuSeconds = 0;
 
   try {
     const safeDir = await writeProject(workDir, files, projectFile);
@@ -250,9 +286,9 @@ async function runDirectJob({ operation, projectFile, files }) {
         detached: true
       });
       collect(processRef, state, maxOutput);
-      const sampler = setInterval(() => { peakRssKb = Math.max(peakRssKb, treeRssKb(processRef.pid)); }, 200);
+      const sampler = setInterval(() => { peakRssKb = Math.max(peakRssKb, treeRssKb(processRef.pid)); cpuSeconds = Math.max(cpuSeconds, treeCpuSeconds(processRef.pid)); }, 200);
       processRef.on("error", error => { clearInterval(sampler); reject(error); });
-      processRef.on("close", code => { clearInterval(sampler); peakRssKb = Math.max(peakRssKb, treeRssKb(processRef.pid)); resolve(code); });
+      processRef.on("close", code => { clearInterval(sampler); peakRssKb = Math.max(peakRssKb, treeRssKb(processRef.pid)); cpuSeconds = Math.max(cpuSeconds, treeCpuSeconds(processRef.pid)); resolve(code); });
       const timer = setTimeout(() => {
         timedOut = true;
         killTree(processRef);
@@ -264,13 +300,14 @@ async function runDirectJob({ operation, projectFile, files }) {
     const elapsed = Date.now()-started;
     const limitMs = operation === "dotnet-test" ? TEST_TIMEOUT_MS : JOB_TIMEOUT_MS;
     const nearLimit = elapsed > limitMs * 0.8;
-    console.log(`job ${id} ${operation} exit=${exitCode} durationMs=${elapsed} peakRssMb=${peakRssMb} timedOut=${timedOut} limitMs=${limitMs}` + (nearLimit ? " NEAR_LIMIT" : ""));
+    console.log(`job ${id} ${operation} exit=${exitCode} durationMs=${elapsed} peakRssMb=${peakRssMb} cpuSeconds=${cpuSeconds} timedOut=${timedOut} limitMs=${limitMs}` + (nearLimit ? " NEAR_LIMIT" : ""));
     return {
       jobId:id, operation,
       success:exitCode === 0 && !timedOut,
       timedOut, exitCode,
       durationMs:Date.now()-started,
       peakRssMb,
+      cpuSeconds,
       nearTimeLimit: elapsed > limitMs * 0.8,
       output:state.output,
       outputTruncated:state.outputBytes>maxOutput,
@@ -342,6 +379,13 @@ const server=http.createServer(async(req,res)=>{
       offlinePackageSource: MODE==="direct" ? OFFLINE_PACKAGES : undefined
     });
   }
+  if(req.method==="GET" && route.startsWith("/v1/jobs/")){
+    if(!authorized(req)) return send(res,401,{error:"Unauthorized"});
+    const jobId = route.slice("/v1/jobs/".length);
+    const stored = jobResults.get(jobId);
+    if(!stored) return send(res,404,{error:"Unknown job id. Only the last " + MAX_STORED_JOBS + " jobs are kept."});
+    return send(res,200,stored);
+  }
   if(req.method!=="POST" || route!=="/v1/jobs") return send(res,404,{error:"Not found"});
   if(!authorized(req)) return send(res,401,{error:"Unauthorized"});
   if(queue.length >= MAX_QUEUE) return send(res,429,{error:"Sandbox is busy. Retry after the active job finishes."});
@@ -357,10 +401,13 @@ const server=http.createServer(async(req,res)=>{
       return send(res,400,{error:"The selected .csproj file must be included in files."});
     }
     if(MODE==="docker" && !/^[a-zA-Z0-9._:/-]{1,180}$/.test(DOTNET_IMAGE)) return send(res,500,{error:"DOTNET_SANDBOX_IMAGE is invalid."});
+    const requestedJobId = typeof body.jobId === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(body.jobId) ? body.jobId : undefined;
     const result = await enqueue(() => MODE === "direct"
-      ? runDirectJob({operation,projectFile,files:normalized.files})
-      : runDockerJob({operation,projectFile,files:normalized.files}));
-    return send(res,result.success?200:422,{...result,files:normalized.files.length,totalBytes:normalized.totalBytes});
+      ? runDirectJob({id:requestedJobId,operation,projectFile,files:normalized.files})
+      : runDockerJob({id:requestedJobId,operation,projectFile,files:normalized.files}));
+    const payload = {...result,files:normalized.files.length,totalBytes:normalized.totalBytes};
+    rememberJob(result.jobId, payload);
+    return send(res,result.success?200:422,payload);
   }catch(error){
     return send(res,Number(error && error.status)||500,{success:false,error:String(error && error.message || "Sandbox execution failed.").slice(0,600)});
   }finally{
