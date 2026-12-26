@@ -31,9 +31,9 @@ non-root runtime user.
 | language | project file | offline source | runtime |
 | --- | --- | --- | --- |
 | .NET | `*.csproj` | `/opt/nuget-offline` | dotnet SDK 11 |
-| Node | `package.json` | `/opt/npm-cache` (`npm ci --offline --ignore-scripts`) | node 22 |
-| Python | `requirements.txt` | `/opt/py-wheels` installed to `/opt/python-packages` (`pip --no-index --target`) | python 3.12 |
-| Java | `pom.xml` | `/opt/m2` (`mvn -o -Dmaven.repo.local=/opt/m2`) | OpenJDK 21 + Maven |
+| Node | `package.json` | `/opt/npm-cache` copied into the per-job workspace (`npm ci --offline --ignore-scripts`) | node 22 |
+| Python | `requirements.txt` | `/opt/py-wheels` installed to the per-job writable workspace (`pip --no-index --target`) | python 3.12 |
+| Java | `pom.xml` | `/opt/m2` copied into the per-job workspace (`mvn -o -Dmaven.repo.local=$PWD/.m2-cache`) | OpenJDK 21 + Maven |
 
 Image: `Dockerfile.multilang` (the original `Dockerfile` is unchanged). The multi-language Dockerfile copies `package.json`, `server.mjs` and `security.mjs` into `/app`; those files are required for the image to start.
 
